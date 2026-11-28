@@ -1,0 +1,50 @@
+name: Build defensive Foothold missions
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [defensa-automatica-pve]
+    paths:
+      - "tools/front-defense/**"
+      - "Missions/**"
+      - "Common Scripts/zoneCommanderv2.lua"
+      - ".github/workflows/build-front-defense.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  missions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out the original missions used by this build
+        uses: actions/checkout@v4
+        with:
+          ref: f5488a91414ef65aca31cc020055844e14d25991
+          path: upstream-source
+      - name: Install Lua 5.1
+        run: sudo apt-get update -q && sudo apt-get install -y lua5.1
+      - name: Test the defensive director
+        run: |
+          for component in air ground core; do
+            lua5.1 "tools/front-defense/tests/${component}-tests.lua" "tools/front-defense/lua/${component}.lua" \
+              "upstream-source/Common Scripts/zoneCommanderv2.lua"
+          done
+      - name: Build and verify every mission in the repository
+        run: |
+          python3 tools/front-defense/package_missions.py \
+            --source-dir upstream-source/Missions --output-dir dist/Missions \
+            --defense tools/front-defense/lua --hooks tools/front-defense/hooks.json \
+            --common-script "upstream-source/Common Scripts/zoneCommanderv2.lua" \
+            --output-common "dist/Common Scripts/zoneCommanderv2.lua"
+          luac5.1 -p "dist/Common Scripts/zoneCommanderv2.lua"
+          cp LICENSE THIRD_PARTY_NOTICES.md dist/
+          cp -r LICENSES dist/
+          cp tools/front-defense/README.md dist/README.md
+      - name: Upload playable missions
+        uses: actions/upload-artifact@v4
+        with:
+          name: Foothold-defensa-PvE
+          path: dist/
+          if-no-files-found: error

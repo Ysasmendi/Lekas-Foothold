@@ -20201,6 +20201,7 @@ function BattleCommander:addShopItem(coalition,id,ammount,prio,reqRank,category)
 	end
 
 	function BattleCommander:_blueCapRetaskReady(groupCommander, group, knownUnits)
+		if groupCommander._frontDefensePatrol then return false end
 		local capabilityScore, minimumFuel = self:_capRetaskCapabilityScore(groupCommander, group, true, knownUnits)
 		return capabilityScore > 0 and minimumFuel >= 0.40
 	end
@@ -25897,6 +25898,7 @@ end
 			rec.capReturnHome = gc._capReturnHome == true or pendingCapReturn
 			rec.bluePackageCapOperationId = not rec.capReturnHome and gc._bluePackageCapOperationId or nil
 			rec.capRetaskedThisSortie = gc._capAssistRetaskedThisSortie == true
+			rec.frontDefensePatrol = gc._frontDefensePatrol == true or nil
 			rec.capReturnHomeZone = gc._capReturnHomeZone
 			rec.capReturnHomeElapsedSec = pendingCapReturn and not gc._capReturnHome and gc._restoreCapReturnHomeElapsedSec
 				or gc._capReturnHomeStartedAt and math.max(0, now - gc._capReturnHomeStartedAt) or nil
@@ -26631,6 +26633,7 @@ end
 		view.mission = request and request.mission or facts.mission
 		view._enemyPositionResponse = request and request.enemyPositionResponse == true or nil
 		if request and request.forceSpawn ~= nil then view.forceSpawn = request.forceSpawn end
+		view._frontDefensePermit = request and request.frontDefensePermit == true or nil
 		self:_applyDirectorSupplyProjection(view, request)
 
 		if not self:_directorCandidatePlatformEligible(view) then
@@ -26659,6 +26662,7 @@ end
 				facts.approvedSupplyState = self:_captureDirectorSupplyState(view)
 			end
 		end
+		view._frontDefensePermit = nil
 		view._enemyPositionResponse = nil
 		if passiveSupplyState then self:_applyDirectorSupplyState(view, passiveSupplyState) end
 		return eligible, reason
@@ -29816,6 +29820,9 @@ end
 		end
 
 		local capability = self.directorCapabilitiesById[capabilityId]
+		if not capability and saved.frontDefensePatrol then
+			capability = FootholdFrontDefenseAir.restoreReserve(self, saved, capabilityId)
+		end
 		if not capability then return nil, "capability_not_found", true end
 		local typeMatches = expectedType == nil
 			or expectedType == "surface" and capability.type == "surface"
@@ -30236,6 +30243,7 @@ end
 						gc._capAssistRetaskedTargetzone = saved.capRetaskedTargetzone
 						gc._bluePackageCapOperationId = tonumber(saved.bluePackageCapOperationId)
 						gc._capAssistRetaskedThisSortie = saved.capRetaskedThisSortie == true
+						gc._frontDefensePatrol = saved.frontDefensePatrol == true or nil
 						gc._restoreCapReturnHome = saved.capReturnHome == true
 						gc._restoreCapReturnHomeElapsedSec = saved.capReturnHome == true
 							and math.max(0, tonumber(saved.capReturnHomeElapsedSec) or 0) or nil
@@ -30323,6 +30331,7 @@ end
 					gc._capAssistRetaskedTargetzone = saved.capRetaskedTargetzone
 					gc._bluePackageCapOperationId = tonumber(saved.bluePackageCapOperationId)
 					gc._capAssistRetaskedThisSortie = saved.capRetaskedThisSortie == true
+					gc._frontDefensePatrol = saved.frontDefensePatrol == true or nil
 					gc._restoreCapReturnHome = saved.capReturnHome == true
 					gc._restoreCapReturnHomeElapsedSec = saved.capReturnHome == true
 						and math.max(0, tonumber(saved.capReturnHomeElapsedSec) or 0) or nil
@@ -36458,7 +36467,7 @@ function Frontline.SetUpCapTask(group, point, altitudeFt, rangeNm, landUnitID, b
 	local duration = saved and saved.remainingSec or math.random(20 * 60, 30 * 60)
 	local record
 	local adjusted = p1.x ~= originalP1.x or p1.y ~= originalP1.y or p2.x ~= originalP2.x or p2.y ~= originalP2.y
-	if owner and ordinary and (adjusted or saved) then
+	if owner and ordinary and (adjusted or saved or owner._frontDefensePatrol) then
 		record = { originalP1 = originalP1, originalP2 = originalP2, p1 = p1, p2 = p2,
 			altm = altm, rangeNm = rng / NM, bufferNm = bufferNm or 0, landUnitID = landUnitID,
 			targetTypes = searchTargetTypes, duration = duration, orbitStarted = saved and saved.orbitStarted or false,
@@ -36477,13 +36486,23 @@ function SetUpCAP(group, point, altitudeFt, rangeNm, landUnitID, bufferNm, side,
 end
 
 function Frontline.AssignCapRoute(group, startPos, p1, p2, altm, search, landUnitID, duration, owner, record, knownController, threatView, knownWakeTarget)
+	local transitSpeed, orbitSpeed = 280, 250
+	if owner and owner._frontDefensePatrol then
+		search = FootholdFrontDefenseAir.searchTask(owner, search)
+		local lead = group:getUnit(1)
+		local desc = lead and lead:getDesc()
+		if desc and tonumber(desc.speedMax) and desc.speedMax > 0 then
+			transitSpeed = math.min(transitSpeed, desc.speedMax * 0.8)
+			orbitSpeed = math.min(orbitSpeed, desc.speedMax * 0.7)
+		end
+	end
 	local orbit = {
 		id = 'Orbit',
 		params = {
 			pattern = AI.Task.OrbitPattern.RACE_TRACK,
 			point = p1,
 			point2 = p2,
-			speed = 250,
+			speed = orbitSpeed,
 			altitude = altm,
 			alt_type = AI.Task.AltitudeType.BARO
 		}
@@ -36494,28 +36513,28 @@ function Frontline.AssignCapRoute(group, startPos, p1, p2, altm, search, landUni
 
 	table.insert(task.params.route.points, {
 		type=airborne and AI.Task.WaypointType.TURNING_POINT or AI.Task.WaypointType.TAKEOFF,
-		x=startPos.x, y=startPos.z, speed=airborne and 280 or 0,
+		x=startPos.x, y=startPos.z, speed=airborne and transitSpeed or 0,
 		action=AI.Task.TurnMethod.FIN_POINT,
 		alt=airborne and startPos.y or 0, alt_type=airborne and AI.Task.AltitudeType.BARO or AI.Task.AltitudeType.RADIO,
 		task={ id='ComboTask', params={ tasks={
-			{ number=1, auto=false, id='EngageTargets', enabled=true, params=search.params }
+			{ number=1, auto=false, id=search.id, enabled=true, params=search.params }
 		}}}
 	})
 
 	table.insert(task.params.route.points, {
 		type=AI.Task.WaypointType.TURNING_POINT,
-		x=p1.x, y=p1.y, speed=280,
+		x=p1.x, y=p1.y, speed=transitSpeed,
 		action=AI.Task.TurnMethod.FLY_OVER_POINT,
 		alt=altm, alt_type=AI.Task.AltitudeType.BARO
 	})
 
 	table.insert(task.params.route.points, {
 		type=AI.Task.WaypointType.TURNING_POINT,
-		x=p2.x, y=p2.y, speed=280,
+		x=p2.x, y=p2.y, speed=transitSpeed,
 		action=AI.Task.TurnMethod.FLY_OVER_POINT,
 		alt=altm, alt_type=AI.Task.AltitudeType.BARO,
 		task={ id='ComboTask', params={ tasks={
-			{ number=1, auto=false, id='EngageTargets', enabled=true, params=search.params },
+			{ number=1, auto=false, id=search.id, enabled=true, params=search.params },
 			--{ number=2, auto=false, id='Orbit', enabled=true, params=orbit.params }
 			{ number=2, auto=false, id='ControlledTask', enabled=true, params={ task=orbit, stopCondition={ duration=duration } } }
 		}}}
@@ -45267,6 +45286,8 @@ function BattleCommander:loadFromDisk()
 					capRetaskedTargetzone = entry.capRetaskedTargetzone,
 					bluePackageCapOperationId = tonumber(entry.bluePackageCapOperationId),
 					capRetaskedThisSortie = entry.capRetaskedThisSortie == true,
+					frontDefensePatrol = entry.frontDefensePatrol == true and tonumber(entry.side) == 2
+						and entry.mission == 'patrol' and entry.missionType == 'CAP' or nil,
 					capReturnHome = entry.capReturnHome == true,
 					capReturnHomeZone = entry.capReturnHomeZone,
 					capReturnHomeElapsedSec = math.max(0, tonumber(entry.capReturnHomeElapsedSec) or 0),
@@ -58201,6 +58222,11 @@ function GroupCommander:_resetSupplyHeloToPreparing(originZone, opts)
 end
 
 function GroupCommander:_enterHangar(isInitial)
+	if self._frontDefensePatrol then
+		self.targetzone = self._baseTargetzone or self.targetzone
+		self._retasked = false
+		self._frontDefensePatrol = nil
+	end
 	self._idleWakeFootprint = nil
 	self._idleWakeStartedAt = nil
 	self:_removeFromSuspendedLiveFsm()
@@ -66815,6 +66841,8 @@ function GroupCommander:evaluateSpawnEligibility(ignore, knownExcludedAssignment
 	local plane = Unit.Category.AIRPLANE
 	local heli = Unit.Category.HELICOPTER
 	local force = self.forceSpawn == true
+
+	if self.frontDefenseReserve and self._frontDefensePermit ~= true then return false end
 
 	if self._dynamicHybridRetired == true then
 		return false
@@ -117183,3 +117211,644 @@ timer.scheduleFunction(function()
         end
     end
 end, {}, timer.getTime() + 0.1)
+
+
+-- BEGIN Foothold Front Defense (packaged module)
+do (function()
+-- Defensive PvE CAP. Launch through Foothold's own patrol commanders so that the
+-- map, era, warehouse, runway, flight state and save system own the aircraft.
+do
+    local air = {}
+    FootholdFrontDefenseAir = air
+    local nm = 1852
+    local sharedRadius = 12 * nm
+    local maxLaunchAttempts = 3
+
+    local function friendly(zone)
+        return zone and zone.side == coalition.side.BLUE and zone.active
+            and not zone.isHidden and not zone.suspended
+    end
+
+    local function point(zone)
+        return zone and zone._cz and zone._cz.point
+    end
+
+    local function distanceSquared(a, b)
+        if not a or not b then return math.huge end
+        local dx, dz = a.x - b.x, (a.z or a.y) - (b.z or b.y)
+        return dx * dx + dz * dz
+    end
+
+    function air.searchTask(gc, search)
+        if not gc or not gc._frontDefensePatrol then return search end
+        local base = gc.zoneCommander.battleCommander.indexedZones[gc.targetzone]
+        local center = point(base)
+        -- Use the saved station as a fallback while a removed base is being reconciled.
+        center = center or gc._currentCapHoldingPoint
+        if not center then return { id = 'EngageTargets', params = { maxDist = 0,
+            maxDistEnabled = true, targetTypes = {'Air'}, priority = 0 } } end
+        return { id = 'EngageTargetsInZone', params = {
+            point = { x = center.x, y = center.z or center.y },
+            zoneRadius = 24 * nm, targetTypes = search.params.targetTypes, priority = 0,
+        } }
+    end
+
+    local function patrol(gc)
+        return gc.mission == 'patrol' and gc.MissionType == 'CAP'
+            and (gc.type == 'air' or gc.type == 'carrier_air')
+            and gc.unitCategory == Unit.Category.AIRPLANE
+    end
+
+    local function reserveName(source, slot)
+        return 'FrontDefenseCAP-' .. slot .. '-' .. source.zone
+    end
+
+    local function hasFighters(bc)
+        if not bc._frontDefenseTemplateProbe then
+            if type(CapPlaneTemplate) ~= 'table' or #CapPlaneTemplate == 0 then return false end
+            bc._frontDefenseTemplateProbe = setmetatable({template = 'CapPlaneTemplate'}, {__index = GroupCommander})
+        end
+        return bc._frontDefenseTemplateProbe:_templateSupportsSide(coalition.side.BLUE)
+    end
+
+    local function reserve(bc, source, slot)
+        local id = reserveName(source, slot)
+        local cap = bc.directorCapabilitiesById[id]
+        if not cap then
+            cap = DirectorCapability:new({name = id, mission = 'patrol', MissionType = 'CAP',
+                targetzone = source.zone, template = 'CapPlaneTemplate', frontDefenseReserve = true})
+            bc:registerDirectorCapability(source, cap)
+        end
+        if cap.frontDefenseReserve then return cap end
+    end
+
+    -- Recreate just the catalogue record. The native restore path owns the flight.
+    function air.restoreReserve(bc, saved, id)
+        if saved.frontDefensePatrol ~= true or type(id) ~= 'string' then return end
+        local slot, zone = id:match('^FrontDefenseCAP%-(%d+)%-(.+)$')
+        slot = tonumber(slot)
+        local source = slot and bc.indexedZones[zone]
+        if source and zone == saved.originZone and slot >= 1 and slot <= 12
+            and reserveName(source, slot) == id and hasFighters(bc) then
+            return reserve(bc, source, slot)
+        end
+    end
+
+    -- Some scenarios have no authored patrol routes at their initially BLUE airfields.
+    -- Borrow the same map/era template set and send it through the same native launch path.
+    local function chooseReserve(ctx, base, limit, retryAt)
+        local bc = ctx.bc
+        if not hasFighters(bc) then return end
+        local best, bestSlot, bestDistance
+        local maxDistance = ((RetaskDistanceConfig and RetaskDistanceConfig.airMaxNm) or 120) * nm
+        for _, source in ipairs(bc.zones) do
+            local distance = distanceSquared(point(source), point(base))
+            if friendly(source) and source.facility == 'airbase' and bc:_zoneSupportsPlaneSpawn(source)
+                and distance <= maxDistance * maxDistance and not bc:isRunwayPlaneSpawnBlocked(source.zone) then
+                for slot = 1, math.min(12, limit + 1) do
+                    local id = reserveName(source, slot)
+                    if not bc.directorInstanceByCapabilityId[id] and (retryAt[id] or 0) <= ctx.now then
+                        if not best or distance < bestDistance or (distance == bestDistance and source.zone < best.zone) then
+                            best, bestSlot, bestDistance = source, slot, distance
+                        end
+                        break
+                    end
+                end
+            end
+        end
+        if best then
+            local cap = reserve(bc, best, bestSlot)
+            if cap then return {capability = cap, view = bc.directorCapabilityFactsById[cap.id].view} end
+        end
+    end
+
+    local function inventory(ctx)
+        local roles, incoming, stations = {}, {}, {}
+        local occupied, managed = 0, 0
+        local bc = ctx.bc
+        for _, gc in pairs(CapRef or {}) do
+            if gc.zoneCommander and gc.zoneCommander.battleCommander == bc and patrol(gc) then
+                if gc.state == 'inhangar' and not gc._directorOnDemand then
+                    roles[#roles + 1] = { view = gc }
+                elseif (gc._sortieSide or gc.side) == coalition.side.BLUE
+                    and (gc.state == 'preparing' or gc.state == 'takeoff' or gc.state == 'inair') then
+                    local target = gc._capAssistRetaskedTargetzone or gc.targetzone
+                    local deadline = gc._capAssignment and gc._capAssignment.deadline
+                    local departing = gc._capReturnHome or gc._airReturnHome or gc._restoreCapReturnHome
+                        or gc._restoreAirReturnHome or (deadline and deadline <= ctx.now + 240)
+                    if gc._frontDefensePatrol then
+                        managed = managed + 1
+                        if not departing then occupied = occupied + 1 end
+                    end
+                    if not departing and not gc._bluePackageCapOperationId and friendly(bc.indexedZones[target]) then
+                        local pos = gc._currentCapHoldingPoint
+                        if gc._frontDefensePatrol or not pos
+                            or distanceSquared(pos, point(bc.indexedZones[target])) <= (24 * nm)^2 then
+                            incoming[target] = true
+                        end
+                        if pos then stations[#stations + 1] = pos end
+                    end
+                end
+            end
+        end
+        for _, capability in ipairs(bc.directorCapabilitiesByMission.patrol or {}) do
+            if not capability.frontDefenseReserve and not bc.directorInstanceByCapabilityId[capability.id] then
+                local facts = bc.directorCapabilityFactsById[capability.id]
+                if facts and patrol(facts.view) then
+                    roles[#roles + 1] = { view = facts.view, capability = capability }
+                end
+            end
+        end
+        return roles, incoming, stations, occupied, managed
+    end
+
+    local function eligible(ctx, role, target)
+        local gc, bc = role.view, ctx.bc
+        local source = gc.zoneCommander
+        if not friendly(source) or not point(source) or not gc.template
+            or not bc:_directorCandidatePlatformEligible(gc)
+            or gc.ShopLaunchOnly or gc._shopLaunchRequested or gc._pendingShopPurchase
+            or gc._pendingInAirRestore or gc._directorOperationId or gc._directorSpawnAuthorization
+            or gc.Redcondition or gc._dynamicHybridRetired or gc._directorDisposed then return false end
+        if not role.capability and (gc.state ~= 'inhangar' or gc.Spawned or gc._retasked
+            or gc._frontDefensePatrol or gc._sortieSide) then return false end
+        if not gc:_templateSupportsSide(coalition.side.BLUE) then return false end
+        if gc.condition or gc.Bluecondition then
+            -- Authored callbacks can inspect target and side. Never borrow a conditional route.
+            if role.capability then gc = bc:_directorCapabilityCandidateView(role.capability) end
+            if gc.targetzone ~= target.zone or gc.side ~= coalition.side.BLUE
+                or (gc.condition and gc:condition() == false)
+                or (gc.Bluecondition and not gc:Bluecondition()) then return false end
+        end
+        return not bc:isRunwayPlaneSpawnBlockedForGroup(gc)
+    end
+
+    local function choose(ctx, roles, target, retryAt)
+        local best, bestCost
+        for _, role in ipairs(roles) do
+            local gc = role.view
+            local key = role.capability and role.capability.id or gc.name
+            if (retryAt[key] or 0) <= ctx.now and friendly(gc.zoneCommander) then
+                local dist = distanceSquared(point(gc.zoneCommander), point(target))
+                local authoredTarget = role.capability and role.capability.targetzone or gc.targetzone
+                local exact = authoredTarget == target.zone
+                local reach = ((RetaskDistanceConfig and RetaskDistanceConfig.airMaxNm) or 120) * nm
+                if (exact or dist <= reach * reach) and eligible(ctx, role, target) then
+                    -- Prefer the nearest operational origin. Authored routes win ties.
+                    local cost = dist + (exact and 0 or nm * nm)
+                    if not best or cost < bestCost or (cost == bestCost and gc.name < best.view.name) then
+                        best, bestCost = role, cost
+                    end
+                end
+            end
+        end
+        return best
+    end
+
+    local function dispatch(ctx, role, base)
+        local bc, gc = ctx.bc, role.view
+        if role.capability then
+            local request = { targetZone = base.zone, mission = 'patrol', forceSpawn = true, frontDefensePermit = true }
+            if not bc:evaluateDirectorSpawnEligibility(role.capability, request) then return false end
+            request._directorEligibilityApproved = true
+            gc = bc:resolveDirectorCandidate(gc, request)
+            if not gc then return false end
+            gc._directorSpawnAuthorization = gc._directorInstanceGeneration
+        end
+        gc._frontDefensePatrol = true
+        gc._capAssistRetaskedThisSortie = true
+        local center = point(base)
+        gc._currentCapHoldingPoint = { x = center.x, z = center.z or center.y }
+        gc._currentCapOrbitDistanceNm = 24
+        gc._currentCapBufferNm = 5
+        gc:forceSpawnNow(base.zone)
+        if gc.state == 'takeoff' or gc.state == 'inair' then return true end
+        -- A refused or deferred launch cannot bypass the next population/ownership check.
+        gc._directorSpawnAuthorization = nil
+        if gc._frontDefensePatrol then gc:_enterHangar(false) end
+        if role.capability then bc:requestDirectorInstanceDisposal(gc) end
+        return false
+    end
+
+    local function recallLostBases(ctx)
+        for _, gc in pairs(CapRef or {}) do
+            if gc._frontDefensePatrol and gc.zoneCommander.battleCommander == ctx.bc
+                and not friendly(ctx.bc.indexedZones[gc.targetzone]) and not gc._capReturnHome
+                and not gc._restoreCapReturnHome and not gc._pendingInAirRestore
+                and (gc.state == 'takeoff' or gc.state == 'inair') then
+                local group = gc:_getDcsGroupCached()
+                if group and group:isExist() and group:getSize() > 0 then
+                    local controller = group:getController()
+                    if controller then
+                        controller:setOption(AI.Option.Air.id.ROE, AI.Option.Air.val.ROE.WEAPON_HOLD)
+                        gc:_startCapReturnHome('front-defense-base-lost', ctx.now, group)
+                    end
+                end
+            end
+        end
+    end
+
+    function air.reconcile(ctx)
+        if ctx.bc._pendingAirAiPersistence or ctx.bc._persistenceResetPending then return end
+        recallLostBases(ctx)
+        if ctx.level <= 0 or #ctx.bases == 0 then return end
+        local solo = math.min(12, math.max(0, math.floor(tonumber(GlobalSettings.frontDefenseSoloPatrols) or 4)))
+        local shared = math.max(0, math.floor(tonumber(GlobalSettings.frontDefenseSharedPatrols) or 2))
+        local limit = ctx.level >= 1 and solo or math.min(solo, shared)
+        if limit == 0 then return end
+        local roles, incoming, stations, occupied, managed = inventory(ctx)
+        local bc = ctx.bc
+        bc._frontDefenseAirRetryAt = bc._frontDefenseAirRetryAt or {}
+        bc._frontDefenseBaseRetryAt = bc._frontDefenseBaseRetryAt or {}
+        local retryAt = bc._frontDefenseAirRetryAt
+        local attempts = 0
+        for _, base in ipairs(ctx.bases) do
+            -- One temporary overlap allows a relief flight while an older flight returns.
+            if occupied >= limit or managed >= limit + 1 or attempts >= maxLaunchAttempts then break end
+            local center = point(base)
+            if friendly(base) and center and not incoming[base.zone] and (bc._frontDefenseBaseRetryAt[base.zone] or 0) <= ctx.now then
+                local covered = false
+                for _, station in ipairs(stations) do
+                    if distanceSquared(center, station) <= sharedRadius * sharedRadius then
+                        covered = true
+                        break
+                    end
+                end
+                while not covered and attempts < maxLaunchAttempts do
+                    local role = choose(ctx, roles, base, retryAt) or chooseReserve(ctx, base, limit, retryAt)
+                    if not role then break end
+                    local key = role.capability and role.capability.id or role.view.name
+                    retryAt[key] = ctx.now + 180
+                    attempts = attempts + 1
+                    if dispatch(ctx, role, base) then
+                        occupied, managed = occupied + 1, managed + 1
+                        incoming[base.zone] = true
+                        bc._frontDefenseBaseRetryAt[base.zone] = ctx.now + 180
+                        stations[#stations + 1] = center
+                        covered = true
+                        env.info('[FrontDefense] patrol dispatched from '..role.view.zoneCommander.zone..' to '..base.zone)
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- Local garrison support. Foothold owns the groups, supply stock and persisted jobs.
+FootholdFrontDefenseGround = {}
+do
+    local nextCheck = setmetatable({}, { __mode = "k" })
+
+    function FootholdFrontDefenseGround.incoming(commander)
+        local threats = {}
+        for _, origin in ipairs(commander.zones) do
+            for _, gc in ipairs(origin:_getActiveFsmGroups() or {}) do
+                local target = commander.indexedZones[gc.targetzone]
+                if target and target.side == coalition.side.BLUE and target.active
+                    and (gc._sortieSide or gc.side) == coalition.side.RED
+                    and gc.mission == "attack" and gc.type == "surface" and gc.MissionType ~= "BATTLESHIP"
+                    and (gc.state == "enroute" or gc.state == "atdestination")
+                    and not gc._artilleryReturnHome and not gc._dynamicHybridRetired then
+                    local group = gc:_getDcsGroupCached()
+                    if group and group:isExist() and group:getSize() > 0 then
+                        threats[target.zone] = (threats[target.zone] or 0) + 1
+                    end
+                end
+            end
+        end
+        return threats
+    end
+
+    local function defenderWeight(attrs)
+        if attrs.AAA or attrs.EWR or attrs.MANPADS or attrs["Air Defence"] then return 0 end
+        if attrs.Tanks or attrs.IFV then return 2 end
+        if attrs.APC or attrs.Infantry or attrs["ATGM vehicles"] then return 1 end
+        return 0
+    end
+
+    -- Classify the theatre's authored slots from DCS unit descriptors, including WWII.
+    local function garrison(zone, upgrades)
+        local slots, ready = {}, 0
+        for index, entry in pairs(upgrades) do
+            local template = getUpgradeEntryName(entry)
+            local _, units = zone:_getUpgradeTemplateUnitCount(template)
+            if units and not units.samFamily then
+                local weights, total, artillery = {}, 0, false
+                for _, record in ipairs(units) do
+                    local attrs = record.attrs
+                    if attrs.Artillery or attrs.Ships then artillery = true end
+                    local weight = defenderWeight(attrs)
+                    weights[record.type] = weight
+                    total = total + weight
+                end
+                if not artillery and total > 0 then
+                    local live = 0
+                    local name = zone.built[index]
+                    local group = name and Group.getByName(name)
+                    if group and group:isExist() then
+                        for _, unit in ipairs(group:getUnits() or {}) do
+                            if unit:isExist() and unit:getLife() >= 1 then
+                                live = live + (weights[unit:getTypeName()] or 0)
+                            end
+                        end
+                    end
+                    ready = ready + live
+                    slots[index] = math.max(0, total - live)
+                end
+            end
+        end
+        return slots, ready
+    end
+
+    -- Use the campaign's per-unit repair time. Only the base's administrative delay
+    -- is reduced. The native completion, ownership checks and stock refund still apply.
+    local function prioritize(zone, job, level)
+        if job.side ~= coalition.side.BLUE or not job.usesStoredSupply
+            or not job.startedAt or not job.completeAt then return false end
+        local normalBase = zone:_regularSupplyRecoveryBaseSec(job.side, false)
+        local base = math.floor(normalBase * (1 - level))
+        if (job.recoveryBaseSec or normalBase) <= base then return false end
+        local duration
+        if job.action == "repair" or job.action == "rebuild" then
+            local facts = zone:_regularSupplyCurrentRepairFacts(job.targetIndex, job.targetName)
+            if facts then
+                duration = zone:_regularSupplyRepairDuration(job.targetName, facts, job.side, base)
+            end
+        elseif job.action == "upgrade" then
+            duration = zone:_regularSupplyConstructionDuration(job.targetName, job.side, base)
+        end
+        if not duration or job.startedAt + duration >= job.completeAt then return false end
+        job.recoveryBaseSec = base
+        job.durationSec = duration
+        job.completeAt = job.startedAt + duration
+        return true
+    end
+
+    local function copyEntries(source)
+        local result = {}
+        for key, value in pairs(source or {}) do result[key] = value end
+        return result
+    end
+
+    local function reserveInfantry(zone)
+        local blue = zone.upgrades and zone.upgrades.blue
+        if not blue then return nil end
+        -- Both names designate reusable BLUE garrison templates in the shipped missions.
+        local name = env.mission.theatre == "Normandy" and "UK-INF-MK1" or "blueInfantry"
+        if ResolveTemplateSide(name) ~= coalition.side.BLUE then return nil end
+        local _, units = zone:_getUpgradeTemplateUnitCount(name)
+        if not units then return nil end
+        local hasInfantry = false
+        for _, unit in ipairs(units) do
+            if unit.attrs.Artillery or unit.attrs.Ships then return nil end
+            if unit.attrs.Infantry and defenderWeight(unit.attrs) > 0 then hasInfantry = true end
+        end
+        if not hasInfantry then return nil end
+        local index = #blue + 1
+        if zone.built[index] then return nil end
+        for i, entry in pairs(blue) do
+            if (type(i) == "number" and i >= index) or getUpgradeEntryName(entry) == name then return nil end
+        end
+        -- Foothold persists extraUpgrade as an ordered tail. Copy before appending
+        -- because two zones can share an authored table. Existing indices and the
+        -- paid shop allowance are independent of this supply-funded garrison.
+        local profile = copyEntries(zone.upgrades)
+        profile.blue = copyEntries(blue)
+        profile.blue[index] = name
+        local extras = copyEntries(zone.extraUpgrade)
+        extras[#extras + 1] = {side = coalition.side.BLUE, name = name}
+        local target = {action = "upgrade", targetIndex = index, targetName = name,
+            displayKey = units.displayKey}
+        return target, profile, extras
+    end
+
+    local function reinforce(ctx, zone, threats)
+        local upgrades = zone:getFilteredUpgrades() or {}
+        local deficits, ready = garrison(zone, upgrades)
+        -- A lone crew gets a small standing garrison. Extra columns increase demand.
+        local demand = ctx.level * (4 + 4 * math.min(threats, 3))
+        if ready >= demand then return false end
+        local jobs = zone:_getRegularSupplyLocalRecoveryJobs()
+        for slot = 1, 2 do
+            local job = jobs[slot]
+            local restoring = job and job.side == zone.side and deficits[job.targetIndex] or 0
+            if restoring > 0 then
+                if prioritize(zone, job, ctx.level) then
+                    zone:_scheduleRegularSupplyLocalRecoveryLabel()
+                    zone:updateLabel(zone.side)
+                    return true
+                end
+                ready = ready + restoring
+            end
+        end
+        if ready >= demand or (jobs[1] and jobs[2]) then return false end
+        zone:_updateRegularSupplyStock(ctx.now)
+        if zone._regularSupplyStockSide ~= zone.side
+            or (zone._regularSupplyReady or 0) - (zone._regularSupplyPendingStock or 0) < 1 then
+            return false
+        end
+        local repairs, rebuilds = zone:_regularSupplyLocalRecoveryCandidates(upgrades)
+        local best, bestRate = nil, 0
+        for _, list in ipairs({repairs, rebuilds}) do
+            for _, candidate in ipairs(list) do
+                local rate = (deficits[candidate.targetIndex] or 0) / math.max(1, candidate.durationSec or 1)
+                if rate > bestRate then best, bestRate = candidate, rate end
+            end
+        end
+        local reserveProfile, reserveExtras
+        if not best and not next(deficits) then
+            best, reserveProfile, reserveExtras = reserveInfantry(zone)
+        end
+        if not best or not ctx.bc:_startRegularSupplyLocalRecovery(zone, ctx.now, best.action, best) then
+            return false
+        end
+        if reserveProfile then
+            zone.upgrades, zone.extraUpgrade = reserveProfile, reserveExtras
+            zone.level = (zone.level or 0) + 1
+            zone:_markRegularSupplyEfficiencyDirty(true)
+            if zone:_refreshSupplyMenuCache() then
+                ctx.bc:requestDelayedSupplyMenuRefresh()
+            end
+        end
+        for _, job in pairs(jobs) do
+            if job.targetIndex == best.targetIndex then prioritize(zone, job, ctx.level); break end
+        end
+        zone:_scheduleRegularSupplyLocalRecoveryLabel()
+        zone:updateLabel(zone.side)
+        return true
+    end
+
+    function FootholdFrontDefenseGround.reconcile(ctx)
+        if ctx.level <= 0 or GlobalSettings.pvpEnabled or ctx.bc._pendingSurfaceAiPersistence then return end
+        local pressure = ctx.groundThreats or FootholdFrontDefenseGround.incoming(ctx.bc)
+        local budget = ctx.level == 1 and 2 or 1
+        for _, zone in ipairs(ctx.bases) do
+            local threats = pressure[zone.zone] or 0
+            local checked = nextCheck[zone]
+            if zone.side == coalition.side.BLUE and zone.active and not zone.isHidden
+                and not zone.suspended and not zone._idleRestorePending and next(zone.built or {})
+                and not zone._regularSupplyLocalRecoveryRestoreJobs and not zone._regularSupplyLocalRecoveryRestore
+                and (not checked or ctx.now >= checked.at or threats > checked.threats or ctx.level > checked.level) then
+                local changed = reinforce(ctx, zone, threats)
+                nextCheck[zone] = { at = ctx.now + (changed and 90 / ctx.level or 45),
+                    threats = threats, level = ctx.level }
+                if changed then
+                    env.info("[FrontDefense] garrison recovery prioritized at " .. zone.zone)
+                    budget = budget - 1
+                    if budget == 0 then break end
+                end
+            end
+        end
+    end
+end
+
+do
+    -- One scheduler per mission, even if a mission author loads the script twice.
+    if FootholdFrontDefenseRuntime then return end
+    local runtime = { level = 0 }
+    FootholdFrontDefenseRuntime = runtime
+
+    local function blueAircraft()
+        local seen = {}
+        local count = 0
+        for _, unit in ipairs(coalition.getPlayers(coalition.side.BLUE) or {}) do
+            if unit:isExist() and unit:getPlayerName() then
+                local category = unit:getDesc().category
+                if category == Unit.Category.AIRPLANE or category == Unit.Category.HELICOPTER then
+                    local id = unit:getID()
+                    if not seen[id] then
+                        seen[id] = true
+                        count = count + 1
+                    end
+                end
+            end
+        end
+        return count
+    end
+
+    local function supportLevel(count, now)
+        if count == 0 then
+            -- Existing DCS units finish their orders. Never launch into an empty server.
+            runtime.pending = nil
+            runtime.level = 0
+            return 0
+        end
+        local desired = count == 1 and 1 or (count <= 3 and 0.5 or 0)
+        if desired >= runtime.level then
+            runtime.level, runtime.pending = desired, nil
+        elseif desired ~= runtime.pending then
+            runtime.pending, runtime.since = desired, now
+        elseif now - runtime.since >= 60 then
+            runtime.level, runtime.pending = desired, nil
+        end
+        return runtime.level
+    end
+
+    local function isLandBase(zone)
+        if zone.facility == 'carrier' or isCarrierZoneName(zone.zone) then return false end
+        if zone.facility == 'airbase' or zone.facility == 'farp' then return true end
+        return (zone.isPlaneSpawn or zone.isHeloSpawn) and type(zone.airbaseName) == 'string'
+            and zone.airbaseName ~= '' and zone.airbaseName:lower() ~= 'none'
+    end
+
+    local function protectedBases(commander, threats)
+        local rows = {}
+        for _, zone in ipairs(commander.zones) do
+            local name = zone.zone
+            if zone.side == coalition.side.BLUE and zone.active and not zone.suspended
+                and not zone._idleRestorePending and not zone.isHidden and isLandBase(zone) then
+                local incoming = threats[name] or 0
+                local adjacent = false
+                for neighbor in pairs((commander.connectionMap or {})[name] or {}) do
+                    local other = commander.indexedZones[neighbor]
+                    if other and other.side == coalition.side.RED and other.active and not other.isHidden then
+                        adjacent = true
+                        break
+                    end
+                end
+                local info = Frontline.GetZoneInfo(name)
+                if info and info.side ~= zone.side then info = nil end
+                local nearest = info and info.enemyNeighbors and info.enemyNeighbors[1]
+                local distance = nearest and nearest.distanceNm or math.huge
+                local front = info and info.frontSeg and math.abs(info.distToFrontNm or math.huge) or math.huge
+                if incoming > 0 or adjacent or (front <= 35 and distance <= 85) then
+                    rows[#rows + 1] = { zone = zone, incoming = incoming, adjacent = adjacent,
+                        distance = distance }
+                end
+            end
+        end
+        table.sort(rows, function(a, b)
+            if a.incoming ~= b.incoming then return a.incoming > b.incoming end
+            if a.adjacent ~= b.adjacent then return a.adjacent end
+            if a.distance ~= b.distance then return a.distance < b.distance end
+            return a.zone.zone < b.zone.zone
+        end)
+        local bases = {}
+        for i, row in ipairs(rows) do bases[i] = row.zone end
+        return bases
+    end
+
+    local function reportFailure(part, err)
+        local key = 'error_' .. part
+        local message = tostring(err)
+        local previous = runtime[key]
+        local now = timer.getTime()
+        if not previous or previous.message ~= message or now - previous.time >= 300 then
+            env.error('[FrontDefense] ' .. part .. ': ' .. message)
+            runtime[key] = {message = message, time = now}
+        end
+    end
+
+    local function step()
+        if not bc or not bc.indexedZones or not bc.zones or not Frontline or not GlobalSettings then return end
+        if GlobalSettings.pvpEnabled or GlobalSettings.frontDefenseEnabled == false then
+            runtime.level, runtime.pending = 0, nil
+            return
+        end
+        local count = blueAircraft()
+        local now = timer.getAbsTime()
+        local level = supportLevel(count, now)
+        local threats, bases = {}, {}
+        if level > 0 then
+            local ok, result = pcall(FootholdFrontDefenseGround.incoming, bc)
+            if ok then threats = result else reportFailure('ground observations', result) end
+            bases = protectedBases(bc, threats)
+        end
+        if level ~= runtime.reportedLevel or count ~= runtime.reportedCount then
+            env.info(string.format('[FrontDefense] blue aircraft=%d support=%g candidate bases=%d',
+                count, level, #bases))
+            runtime.reportedLevel, runtime.reportedCount = level, count
+        end
+        local ctx = { bc = bc, bases = bases, level = level, now = now, groundThreats = threats }
+        local ok, err = pcall(FootholdFrontDefenseAir.reconcile, ctx)
+        if not ok then reportFailure('air', err) end
+        ok, err = pcall(FootholdFrontDefenseGround.reconcile, ctx)
+        if not ok then reportFailure('ground', err) end
+    end
+
+    local function tick(_, time)
+        runtime.nextAt = time + 15
+        local ok, err = pcall(step)
+        if not ok then reportFailure('scheduler', err) end
+        return runtime.nextAt
+    end
+    runtime.nextAt = timer.getTime() + 1
+    runtime.timer = timer.scheduleFunction(tick, nil, runtime.nextAt)
+    local events = {}
+    function events:onEvent(event)
+        if not event or (event.id ~= world.event.S_EVENT_BIRTH and
+            event.id ~= world.event.S_EVENT_PLAYER_ENTER_UNIT) then return end
+        local unit = event.initiator
+        if not unit or not unit.getPlayerName or not unit:isExist() or
+            not unit:getPlayerName() or unit:getCoalition() ~= coalition.side.BLUE then return end
+        local when = timer.getTime() + 1
+        if runtime.nextAt > when then
+            timer.setFunctionTime(runtime.timer, when)
+            runtime.nextAt = when
+        end
+    end
+    world.addEventHandler(events)
+end
+
+end)() end
+-- END Foothold Front Defense (packaged module)

@@ -1,0 +1,87 @@
+[
+  {
+    "old": "rec.capRetaskedThisSortie = gc._capAssistRetaskedThisSortie == true",
+    "new": "rec.capRetaskedThisSortie = gc._capAssistRetaskedThisSortie == true\n\t\t\trec.frontDefensePatrol = gc._frontDefensePatrol == true or nil",
+    "count": 1
+  },
+  {
+    "old": "\n\t\t\t\t\tgc._capAssistRetaskedThisSortie = saved.capRetaskedThisSortie == true",
+    "new": "\n\t\t\t\t\tgc._capAssistRetaskedThisSortie = saved.capRetaskedThisSortie == true\n\t\t\t\t\tgc._frontDefensePatrol = saved.frontDefensePatrol == true or nil",
+    "count": 1
+  },
+  {
+    "old": "\n\t\t\t\t\t\tgc._capAssistRetaskedThisSortie = saved.capRetaskedThisSortie == true",
+    "new": "\n\t\t\t\t\t\tgc._capAssistRetaskedThisSortie = saved.capRetaskedThisSortie == true\n\t\t\t\t\t\tgc._frontDefensePatrol = saved.frontDefensePatrol == true or nil",
+    "count": 1
+  },
+  {
+    "old": "function GroupCommander:_enterHangar(isInitial)",
+    "new": "function GroupCommander:_enterHangar(isInitial)\n\tif self._frontDefensePatrol then\n\t\tself.targetzone = self._baseTargetzone or self.targetzone\n\t\tself._retasked = false\n\t\tself._frontDefensePatrol = nil\n\tend",
+    "count": 1
+  },
+  {
+    "old": "function BattleCommander:_blueCapRetaskReady(groupCommander, group, knownUnits)",
+    "new": "function BattleCommander:_blueCapRetaskReady(groupCommander, group, knownUnits)\n\t\tif groupCommander._frontDefensePatrol then return false end",
+    "count": 1
+  },
+  {
+    "old": "if owner and ordinary and (adjusted or saved) then",
+    "new": "if owner and ordinary and (adjusted or saved or owner._frontDefensePatrol) then",
+    "count": 1
+  },
+  {
+    "old": "function Frontline.AssignCapRoute(group, startPos, p1, p2, altm, search, landUnitID, duration, owner, record, knownController, threatView, knownWakeTarget)",
+    "new": "function Frontline.AssignCapRoute(group, startPos, p1, p2, altm, search, landUnitID, duration, owner, record, knownController, threatView, knownWakeTarget)\n\tlocal transitSpeed, orbitSpeed = 280, 250\n\tif owner and owner._frontDefensePatrol then\n\t\tsearch = FootholdFrontDefenseAir.searchTask(owner, search)\n\t\tlocal lead = group:getUnit(1)\n\t\tlocal desc = lead and lead:getDesc()\n\t\tif desc and tonumber(desc.speedMax) and desc.speedMax > 0 then\n\t\t\ttransitSpeed = math.min(transitSpeed, desc.speedMax * 0.8)\n\t\t\torbitSpeed = math.min(orbitSpeed, desc.speedMax * 0.7)\n\t\tend\n\tend",
+    "count": 1
+  },
+  {
+    "old": "point2 = p2,\n\t\t\tspeed = 250,",
+    "new": "point2 = p2,\n\t\t\tspeed = orbitSpeed,",
+    "count": 1
+  },
+  {
+    "old": "x=startPos.x, y=startPos.z, speed=airborne and 280 or 0,",
+    "new": "x=startPos.x, y=startPos.z, speed=airborne and transitSpeed or 0,",
+    "count": 1
+  },
+  {
+    "old": "x=p1.x, y=p1.y, speed=280,",
+    "new": "x=p1.x, y=p1.y, speed=transitSpeed,",
+    "count": 1
+  },
+  {
+    "old": "x=p2.x, y=p2.y, speed=280,",
+    "new": "x=p2.x, y=p2.y, speed=transitSpeed,",
+    "count": 1
+  },
+  {
+    "old": "number=1, auto=false, id='EngageTargets', enabled=true, params=search.params",
+    "new": "number=1, auto=false, id=search.id, enabled=true, params=search.params",
+    "count": 2
+  },
+  {
+    "count": 1,
+    "old": "local capability = self.directorCapabilitiesById[capabilityId]\n\t\tif not capability then return nil, \"capability_not_found\", true end",
+    "new": "local capability = self.directorCapabilitiesById[capabilityId]\n\t\tif not capability and saved.frontDefensePatrol then\n\t\t\tcapability = FootholdFrontDefenseAir.restoreReserve(self, saved, capabilityId)\n\t\tend\n\t\tif not capability then return nil, \"capability_not_found\", true end"
+  },
+  {
+    "count": 1,
+    "old": "local force = self.forceSpawn == true\n\n\tif self._dynamicHybridRetired == true then",
+    "new": "local force = self.forceSpawn == true\n\n\tif self.frontDefenseReserve and self._frontDefensePermit ~= true then return false end\n\n\tif self._dynamicHybridRetired == true then"
+  },
+  {
+    "count": 1,
+    "old": "if request and request.forceSpawn ~= nil then view.forceSpawn = request.forceSpawn end",
+    "new": "if request and request.forceSpawn ~= nil then view.forceSpawn = request.forceSpawn end\n\t\tview._frontDefensePermit = request and request.frontDefensePermit == true or nil"
+  },
+  {
+    "count": 1,
+    "old": "view._enemyPositionResponse = nil\n\t\tif passiveSupplyState then",
+    "new": "view._frontDefensePermit = nil\n\t\tview._enemyPositionResponse = nil\n\t\tif passiveSupplyState then"
+  },
+  {
+    "old": "capRetaskedThisSortie = entry.capRetaskedThisSortie == true,",
+    "count": 1,
+    "new": "capRetaskedThisSortie = entry.capRetaskedThisSortie == true,\n\t\t\t\t\tfrontDefensePatrol = entry.frontDefensePatrol == true and tonumber(entry.side) == 2\n\t\t\t\t\t\tand entry.mission == 'patrol' and entry.missionType == 'CAP' or nil,"
+  }
+]
